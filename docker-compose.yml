@@ -1,0 +1,29 @@
+# Base de datos central del Registro de Borrados de MAC.
+# En la PC servidor (Docker Engine, gratis):  docker compose up -d
+# La contrasena va en el archivo .env (copia .env.ejemplo como .env).
+services:
+  db:
+    image: postgres:16
+    container_name: borrados_mac_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: borrados_mac
+      POSTGRES_USER: borrados_app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Pon DB_PASSWORD en el archivo .env}
+      TZ: America/Tijuana
+      PGTZ: America/Tijuana
+    ports:
+      - "5432:5432"
+    volumes:
+      - datos_borrados:/var/lib/postgresql/data
+      # Crea las tablas la primera vez que arranca con el volumen vacio
+      - ./sql/crear_tablas.sql:/docker-entrypoint-initdb.d/01_crear_tablas.sql:ro
+      - ./respaldos:/respaldos
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U borrados_app -d borrados_mac"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  datos_borrados:
