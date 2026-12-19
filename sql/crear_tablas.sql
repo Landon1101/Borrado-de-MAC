@@ -71,8 +71,26 @@ CREATE TABLE IF NOT EXISTS usuarios (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS usuarios_usuario_idx ON usuarios (lower(usuario));
 
+-- ---------- Version 3: actualizaciones automaticas de la app ----------
+-- El admin publica el .exe nuevo (zip) y las PCs lo descargan de aqui al abrir.
+CREATE TABLE IF NOT EXISTS app_versiones (
+    version        TEXT        PRIMARY KEY,
+    notas          TEXT        NOT NULL DEFAULT '',
+    tamano         BIGINT      NOT NULL,
+    sha256         TEXT        NOT NULL,
+    partes         INTEGER     NOT NULL,
+    lista          BOOLEAN     NOT NULL DEFAULT false,
+    publicado_por  TEXT        NOT NULL DEFAULT '',
+    publicado_en   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS app_versiones_partes (
+    version  TEXT    NOT NULL REFERENCES app_versiones(version) ON DELETE CASCADE,
+    n        INTEGER NOT NULL,
+    datos    BYTEA   NOT NULL,
+    PRIMARY KEY (version, n)
+);
+
 -- Version del esquema (la app la revisa al abrir)
 CREATE TABLE IF NOT EXISTS esquema_version (version INTEGER NOT NULL);
 DELETE FROM esquema_version;
-INSERT INTO esquema_version VALUES (2);
-
+INSERT INTO esquema_version VALUES (3);

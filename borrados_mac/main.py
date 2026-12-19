@@ -48,6 +48,14 @@ def main() -> int:
     except Exception as e:
         QMessageBox.warning(None, "Usuarios", f"No se pudieron crear los usuarios del equipo:\n{e}")
 
+    # ¿Hay una versión nueva publicada? Solo el .exe se actualiza solo.
+    from . import actualizar
+    if actualizar.es_exe():
+        info = actualizar.hay_nueva(db)
+        if info and actualizar.ofrecer(db, info):
+            db.cerrar()
+            return 0
+
     from .inicio import InicioDialog
     if not InicioDialog(db, cfg).exec():
         db.cerrar()

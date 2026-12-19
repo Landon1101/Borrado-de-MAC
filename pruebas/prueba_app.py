@@ -4,6 +4,7 @@ Uso (con una base de prueba ya creada y BORRADOS_MAC_CONFIG apuntando a su confi
     QT_QPA_PLATFORM=offscreen python pruebas/prueba_app.py
 """
 import datetime as dt
+import os
 import sys
 import tempfile
 import time
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QApplication
 
 from borrados_mac import config
 from borrados_mac.db import Database, Filtros, SinPermiso
+from borrados_mac.detalles import DetallesDialog
 from borrados_mac.dialogs import RegistroDialog
 from borrados_mac.excel import exportar
 from borrados_mac.theme import hoja_estilos
@@ -45,7 +47,7 @@ def main():
     db = Database(cfg)
     db.conectar()
     db.migrar()
-    assert db.version_esquema() == 2
+    assert db.version_esquema() == 3
     # Empieza sin usuarios para probar que el equipo se crea solo
     db._ejecutar("DELETE FROM usuarios", fetch=None)
 
@@ -202,14 +204,40 @@ def main():
     dlg.show()
     assert not dlg.atendio.isVisible() and not dlg.botones["OK"].isVisible() and dlg.btn_guardar.text() == "Enviar reporte"
     assert dlg.operador.currentText() == "Pedro López", dlg.operador.currentText()
+    # Llave escondida tras un enlace; línea y turno con un clic
+    assert not dlg.extra.isVisible() and dlg.btn_extra.isVisible()
+    assert [dlg.turno.itemText(i) for i in range(dlg.turno.count())] == ["TURNO 1", "TURNO 2", "TURNO 3"]
     dlg.serie.setText("LTCW45AC4612345")
-    dlg.linea.setCurrentText("T08")
+    dlg.turno.setCurrentText("")
+    dlg.linea._botones[-1].click()
+    assert dlg.linea.currentText() == "C01"
+    from PySide6.QtCore import Qt as _Q
+    from PySide6.QtTest import QTest as _T
+    _T.keyClick(dlg.linea, _Q.Key.Key_7)
+    assert dlg.linea.currentText() == "T07", dlg.linea.currentText()
+    _T.keyClick(dlg.linea, _Q.Key.Key_Right)
+    assert dlg.linea.currentText() == "T08"
+    dlg._guardar(otro=False)
+    assert dlg.guardado_id is None and dlg.error.isVisible() and "turno" in dlg.error.txt.text()
+    assert dlg.turno.property("invalido")
+    _T.keyClick(dlg.turno, _Q.Key.Key_2)
+    assert dlg.turno.currentText() == "TURNO 2" and not dlg.error.isVisible()
+    dlg.btn_extra.click()
+    assert dlg.extra.isVisible() and not dlg.btn_extra.isVisible()
+    dlg.extra.setText("")
     dlg.comentario.setCurrentText("Necesito borrar MAC, marca NG en estacion")
     dlg.grab().save(str(SALIDA / "captura_reporte_tecnico.png"))
     dlg._guardar(otro=False)
     assert dlg.guardado_id and db.obtener(dlg.guardado_id)["resultado"] == ""
+    assert db.obtener(dlg.guardado_id)["turno"] == "TURNO 2" and db.obtener(dlg.guardado_id)["linea"] == "T08"
     dlg.close()
-    print("OK  formulario de técnico: pide nombre y detalles, queda PENDIENTE")
+    dlg = RegistroDialog(db, parent=w)
+    assert dlg.turno.currentText() == "TURNO 2" and dlg.linea.currentText() == "T08"  # recuerda los de esta PC
+    dlg.show()
+    dlg.grab().save(str(SALIDA / "captura_reporte_tecnico_nuevo.png"))
+    dlg.close()
+    print("OK  formulario de técnico: línea y turno con un clic o tecla, llave opcional escondida,"
+          " error en rojo si falta algo, queda PENDIENTE")
 
     # --- La fecha no se cambia sin querer (registro que se guardó con año 2027) ---
     from PySide6.QtCore import QDate, QPoint, QPointF, Qt as _Qt
@@ -223,7 +251,7 @@ def main():
     hoy = dt.date.today()
     assert dlg.datos()["fecha"] == hoy
     QTest.keyClicks(dlg.serie, "24EE5DC6DA1A")
-    for _ in range(4):  # Enter como con el lector: serie, extra, línea, tarea -> fecha
+    for _ in range(2):  # Enter como con el lector: serie, línea -> fecha
         QTest.keyClick(app.focusWidget(), _Qt.Key.Key_Return)
     assert app.focusWidget() is dlg.fecha
     QTest.keyClick(dlg.fecha, _Qt.Key.Key_Return)
@@ -340,6 +368,137 @@ def main():
     print(f"OK  aviso para admins: '{titulo}' / '{texto.splitlines()[0]}', clic lleva al registro;"
           f" {w.alertas.pendientes} pendientes en el ícono")
 
+    # --- Atendió vacío mientras está PENDIENTE ---
+    ed = RegistroDialog(db, db.obtener(rid_av), parent=w)
+    assert ed.atendio.currentText() == "", ed.atendio.currentText()
+    ed._elegir_resultado("OK")
+    assert ed.atendio.currentText() == "Landon"
+    ed._elegir_resultado("PENDIENTE")
+    assert ed.atendio.currentText() == "" and ed.datos()["atendio"] == ""
+    ed.close()
+    db.actualizar(rid_av, dict(resultado="", atendio="Landon"))  # como el registro de la captura
+    assert db.obtener(rid_av)["atendio"] == ""
+    rid_p = db.insertar(dict(serie="PEND000333", linea="T01", operador="Landon", atendio="Landon"))
+    assert db.obtener(rid_p)["atendio"] == ""
+    db.borrar(rid_p)
+    print("OK  Atendió se queda vacío mientras el registro está PENDIENTE (formulario y base)")
+
+    # --- Ventana de detalles ---
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+    det = DetallesDialog(db.obtener(rid_tec), es_admin=True, parent=w)
+    det.show()
+    assert det.lbl_serie.text() == db.obtener(rid_tec)["serie"]
+    assert det.pastilla.text() == "OK" and det.valores["Atendió"].text() == "Landon"
+    assert det.valores["Línea"].text() == db.obtener(rid_tec)["linea"]
+    assert det.btn_atender is not None and det.btn_atender.text() == "Editar"
+    det.copiar()
+    assert QGuiApplication.clipboard().text() == det.lbl_serie.text() and det.btn_copiar.text() == "✓ Copiado"
+    det.grab().save(str(SALIDA / "captura_detalles.png"))
+    QTest.keyClick(det, Qt.Key.Key_Escape)
+    assert not det.isVisible() and det.result() == 0 and not det.quiere_atender
+    det = DetallesDialog(db.obtener(rid_av), es_admin=True, parent=w)
+    assert det.pastilla.text() == "PENDIENTE" and det.valores["Atendió"].text() == "Sin atender todavía"
+    assert det.btn_atender.text() == "Atender"
+    det.grab().save(str(SALIDA / "captura_detalles_pendiente.png"))
+    det.btn_atender.click()
+    assert det.quiere_atender and det.result() == 1
+    det = DetallesDialog(db.obtener(rid_av), es_admin=False, parent=w)
+    assert det.btn_atender is None
+    det.close()
+    # Desde la ventana: Atender abre el formulario
+    abiertos = []
+    _exec_det, _exec_reg = DetallesDialog.exec, RegistroDialog.exec
+    DetallesDialog.exec = lambda self: (setattr(self, "quiere_atender", True), 1)[1]
+    RegistroDialog.exec = lambda self: (abiertos.append(self.registro["id"]), 0)[1]
+    try:
+        w._seleccionar(rid_av)
+        w.ver_detalles()
+    finally:
+        DetallesDialog.exec, RegistroDialog.exec = _exec_det, _exec_reg
+    assert abiertos == [rid_av], abiertos
+    print("OK  detalles: serie con Copiar, resultado en pastilla, datos en cuadrícula, Esc cierra,"
+          " Atender/Editar para admins")
+
+    # --- Actualizaciones automáticas ---
+    import subprocess as _sp
+    from borrados_mac import actualizar as act
+    assert act.es_mas_nueva("1.10.0", "1.9.3") and not act.es_mas_nueva("1.5.0", "1.5.0")
+    db._ejecutar("DELETE FROM app_versiones", fetch=None)
+    with tempfile.TemporaryDirectory() as d:
+        dist = Path(d) / "dist" / "BorradosMAC"
+        (dist / "_internal").mkdir(parents=True)
+        (dist / "BorradosMAC.exe").write_bytes(b"MZ" + os.urandom(1_000_000))
+        (dist / "_internal" / "lib.dll").write_bytes(b"dll" * 1000)
+        (dist / "config.ini").write_text("[postgres]\ncontrasena = secreta\n")
+        paquete = act.empaquetar(dist)
+        import zipfile, io
+        nombres = zipfile.ZipFile(io.BytesIO(paquete)).namelist()
+        assert "BorradosMAC.exe" in nombres and "_internal/lib.dll" in nombres and "config.ini" not in nombres, nombres
+        tec2 = Database(cfg); tec2.tecnico = "Pedro"
+        try:
+            act.publicar(tec2, "9.0.0", paquete)
+            raise AssertionError("un técnico pudo publicar")
+        except SinPermiso:
+            pass
+        assert act.hay_nueva(tec2, "1.5.0") is None
+        act_tamano = act.TAMANO_PARTE
+        act.TAMANO_PARTE = 300_000  # varias partes en la prueba
+        try:
+            act.publicar(db, "9.0.0", paquete, "Prueba")
+            try:
+                act.publicar(db, "8.0.0", paquete)
+                raise AssertionError("aceptó una versión más vieja")
+            except ValueError as e:
+                assert "Sube el número" in str(e)
+            for v in ("9.0.1", "9.0.2", "9.1.0"):
+                act.publicar(db, v, paquete)
+        finally:
+            act.TAMANO_PARTE = act_tamano
+        quedan = sorted(f["version"] for f in db._ejecutar("SELECT version FROM app_versiones", fetch="all"))
+        assert quedan == ["9.0.1", "9.0.2", "9.1.0"], quedan
+        info = act.hay_nueva(tec2, "1.5.0")
+        assert info and info["version"] == "9.1.0" and info["partes"] > 1, info
+        assert act.hay_nueva(tec2, "9.1.0") is None
+        avances = []
+        bajado = act.descargar(tec2, info, progreso=lambda n, t: avances.append(n))
+        assert bajado == paquete and avances[-1] == info["partes"]
+        try:
+            act.descargar(tec2, dict(info, sha256="0" * 64))
+            raise AssertionError("no detectó descarga dañada")
+        except RuntimeError:
+            pass
+        nuevo = act.preparar(bajado, Path(d) / "tmp")
+        assert (nuevo / "BorradosMAC.exe").read_bytes() == (dist / "BorradosMAC.exe").read_bytes()
+        assert not (nuevo / "config.ini").exists()
+        bat = act.lanzar_reemplazo(nuevo, Path(r"C:\BorradosMAC"))
+        txt = bat.read_bytes().decode("utf-8")
+        assert "\r\n" in txt and "robocopy" in txt and "/PURGE" not in txt and "/MIR" not in txt
+        assert str(os.getpid()) in txt and "BorradosMAC.exe" in txt
+        # La ventana muestra el botón de actualizar
+        w.revisar_actualizacion()
+        assert w.btn_actualizar.isVisibleTo(w) and "9.1.0" in w.btn_actualizar.text()
+        w.grab().save(str(SALIDA / "captura_boton_actualizar.png"))
+        # Publicar desde la consola, como lo hace compilar_exe.bat
+        db._ejecutar("DELETE FROM app_versiones", fetch=None)
+        r = _sp.run([sys.executable, "publicar_actualizacion.py", "--carpeta", str(dist), "--usuario", "landon",
+                     "--contrasena", "landon123", "--notas", "Formulario más rápido"],
+                    cwd=str(Path(__file__).resolve().parent.parent), capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        from borrados_mac import __version__ as _v
+        assert act.hay_nueva(tec2, "1.0.0")["version"] == _v and act.hay_nueva(tec2, "1.0.0")["notas"]
+        r = _sp.run([sys.executable, "publicar_actualizacion.py", "--carpeta", str(dist), "--usuario", "landon",
+                     "--contrasena", "mala", "--notas", ""],
+                    cwd=str(Path(__file__).resolve().parent.parent), capture_output=True, text=True, timeout=60)
+        assert r.returncode == 1 and "incorrectos" in r.stdout
+        tec2.cerrar()
+    db._ejecutar("DELETE FROM app_versiones", fetch=None)
+    w.revisar_actualizacion()
+    assert not w.btn_actualizar.isVisibleTo(w)
+    print("OK  actualizaciones: publicar (sin config.ini, solo admins, siempre versión mayor), las PCs la detectan,"
+          " descarga por partes con firma, instalador .bat y botón Actualizar")
+
     # --- Mensaje cuando no hay registros ---
     w.buscar.setText("NO-EXISTE-ZZZ")
     esperar(app, lambda: w.modelo.rowCount() == 0, 2)
@@ -371,6 +530,9 @@ def main():
     dlg = RegistroDialog(db, db.obtener(w.modelo.filas[0]["id"]), parent=w)
     dlg.grab().save(str(SALIDA / "captura_formulario_claro.png"))
     dlg.close()
+    det = DetallesDialog(db.obtener(rid_tec), es_admin=True, parent=w)
+    det.grab().save(str(SALIDA / "captura_detalles_claro.png"))
+    det.close()
     ini = InicioDialog(db, cfg)
     ini.resize(900, 600)
     ini._modo(0)

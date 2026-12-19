@@ -97,6 +97,17 @@ QLabel#marca_logo {{ background: rgba(255,255,255,0.18); border-radius: 24px; fo
 QLabel#marca_titulo {{ font-size: 22pt; font-weight: 800; }}
 QLabel#marca_texto {{ font-size: 10.5pt; color: rgba(255,255,255,0.88); }}
 QLabel#marca_punto {{ font-size: 10pt; color: rgba(255,255,255,0.92); }}
+QPushButton#actualizar {{ background: {COLOR_RESULTADO['OK']}; color: #ffffff; border: none; font-weight: 700;
+    border-radius: 10px; padding: 8px 14px; }}
+QPushButton#actualizar:hover {{ background: #15803d; }}
+QFrame#selector {{ background: {t['panel2']}; border: 1px solid {t['borde']}; border-radius: 11px; }}
+QFrame#selector:focus {{ border: 1px solid {t['acento']}; }}
+QPushButton#opcion {{ background: transparent; border: 1px solid transparent; border-radius: 8px;
+    padding: 8px 6px; font-weight: 700; color: {t['tenue']}; min-width: 34px; }}
+QPushButton#opcion:hover {{ background: {t['hover']}; color: {t['texto']}; }}
+QPushButton#opcion:checked {{ background: {grad}; color: #ffffff; border: 1px solid transparent; }}
+QFrame#selector[invalido="true"], QLineEdit[invalido="true"], QComboBox[invalido="true"] {{
+    border: 2px solid {COLOR_RESULTADO['NG']}; }}
 QFrame#segmento {{ background: {t['panel2']}; border: 1px solid {t['borde']}; border-radius: 12px; }}
 QPushButton#seg {{ background: transparent; border: none; border-radius: 9px; padding: 9px 14px;
     color: {t['tenue']}; font-weight: 700; }}

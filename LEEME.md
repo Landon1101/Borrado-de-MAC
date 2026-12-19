@@ -60,18 +60,39 @@ Las contraseñas se guardan cifradas (hash PBKDF2), nunca en texto. El control d
 hace la app; quien tenga la contraseña de la base de datos (config.ini) podría entrar directo
 con otras herramientas, así que no la compartas fuera de las PCs de la app.
 
-## Actualizar desde la versión anterior
+## Actualizaciones automáticas (desde la versión 1.5)
+
+Las PCs con el .exe se actualizan solas. La versión nueva se guarda en la misma base de datos
+de PostgreSQL que ya usan todas, así que no hace falta internet ni carpetas compartidas.
+
+**Para publicar una versión nueva (en tu PC):**
+1. Haz tus cambios y sube el número en `borrados_mac/__init__.py` (ej. `1.5.0` → `1.5.1`).
+   La app solo se actualiza si el número es mayor que el publicado.
+2. Corre `compilar_exe.bat`. Al final pregunta si quieres publicar: contesta **S**, pon tu
+   usuario y contraseña de admin y, si quieres, qué cambió. (También puedes publicar después
+   con `python publicar_actualizacion.py`).
+3. Listo. Cada PC, al abrir la app, ve el aviso "Hay una versión nueva" → **Actualizar ahora**:
+   descarga, se cierra unos segundos, copia los archivos y se vuelve a abrir. Si la app ya estaba
+   abierta, en menos de 15 minutos aparece el botón verde **Actualizar a …** arriba (o en
+   **Más → Buscar actualización**).
+4. Guarda el cambio en git: `git add -A`, `git commit -m "mensaje"`, `git push`.
+
+No se publica `config.ini` (lleva la contraseña de la base); cada PC conserva el suyo. La
+descarga se revisa con una firma SHA-256 antes de instalarse. La carpeta de la app en cada PC
+(ej. `C:\BorradosMAC`) debe poder escribirse sin permisos de administrador; no la pongas en
+`Archivos de programa`. Si corres la app con `python run.py`, no se actualiza sola: usa `git pull`.
+
+**La primera vez (de 1.4 a 1.5) es a mano**, porque la 1.4 todavía no sabe actualizarse:
+compila, copia la carpeta `dist\BorradosMAC` a cada PC de línea (encima de la vieja) y publica.
+De ahí en adelante ya no hace falta pasar PC por PC.
+
+## Actualizar a mano (si algo falla)
 
 1. Cierra la app en esa PC.
 2. Reemplaza la carpeta `borrados_mac/` completa con la de este zip (o reemplaza todo: tu `.env`,
    tu `config.ini` y los datos de Docker no vienen en el zip, así que no se tocan).
-3. Abre la app (`python run.py`). Al abrir da de alta a los usuarios que falten y muestra la
-   pantalla de inicio. No se borra ningún registro y no hay que recrear el contenedor.
-4. Si ya repartiste el .exe, vuelve a correr `compilar_exe.bat` y copia la carpeta nueva a cada PC.
-
-Si el proyecto está en git: en la PC donde reemplazaste los archivos corre
-`git add -A`, `git commit -m "mensaje"` y `git push`; en las demás PCs basta con `git pull`
-y volver a abrir la app.
+3. Abre la app (`python run.py`). Al abrir actualiza las tablas si hace falta. No se borra
+   ningún registro y no hay que recrear el contenedor.
 
 ## Qué hace
 
@@ -79,6 +100,7 @@ y volver a abrir la app.
 - Tarjetas arriba con el conteo de cada resultado (clic para filtrar).
 - Filtros por fecha (Hoy, Ayer, 7 días, 30 días, mes, todo), turno, línea, quién reportó, resultado y búsqueda por serie, llave o comentario.
 - Captura rápida pensada para lector de código de barras: escanear la serie y Enter pasa al siguiente campo; recuerda la última línea, turno y operador de esa PC.
+- **Línea y turno con un clic** (o con el teclado: `7` → T07, `C` → C01, `2` → Turno 2, flechas). Si falta algo, sale en rojo abajo y se marca el campo. La llave HDCP / MAC queda escondida para el técnico tras **＋ Agregar llave** porque casi nunca se usa.
 - Avisa si la serie ya tiene registros antes (cuántos y cuál fue el último resultado).
 - **Línea**: lista fija T01, T02, T03, T05, T06, T07, T08 y C01 (en el formulario y en el filtro). Está en `LINEAS` dentro de `borrados_mac/db.py`.
 - La fecha no se cambia sin querer: Enter pasa al siguiente campo, la rueda del mouse no la mueve y si queda en el futuro la app pregunta antes de guardar.
@@ -268,6 +290,7 @@ python importar_excel.py "C:\ruta\tabla.xlsx"
 | `importar_excel.py` | Pasar el Excel viejo a la base |
 | `crear_admin.py` | Crear un admin o recuperar una contraseña desde la consola |
 | `crear_equipo.py` | Dar de alta al equipo desde la consola (la app ya lo hace sola al abrir) |
+| `publicar_actualizacion.py` | Publica el .exe compilado para que las PCs se actualicen solas (compilar_exe.bat lo ofrece al final) |
 | `respaldo_db.bat` | Respaldo de la base (Docker en WSL) |
 | `pruebas/` | Prueba automática y capturas de pantalla |
 

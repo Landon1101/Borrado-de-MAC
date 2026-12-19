@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NOMBRE, __version__
 from .db import Database
-from .dialogs import combo_editable
+from .dialogs import CajaError, combo_editable  # noqa: F401 (CajaError se usa también desde usuarios)
 from .theme import hoja_estilos
 
 
@@ -20,24 +20,6 @@ def _lbl(texto: str, nombre: str = "", wrap=False) -> QLabel:
         l.setObjectName(nombre)
     l.setWordWrap(wrap)
     return l
-
-
-class CajaError(QFrame):
-    """Mensaje de error bien visible (rojo), oculto cuando no hay error."""
-
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("error")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 9, 12, 9)
-        self.txt = QLabel("")
-        self.txt.setWordWrap(True)
-        lay.addWidget(self.txt)
-        self.hide()
-
-    def mostrar(self, texto: str):
-        self.txt.setText(texto)
-        self.setVisible(bool(texto))
 
 
 class InicioDialog(QDialog):

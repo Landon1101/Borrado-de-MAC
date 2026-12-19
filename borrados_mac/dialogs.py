@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 import psycopg
-from PySide6.QtCore import QDate, QEvent, QObject, QSettings, Qt, QTimer
+from PySide6.QtCore import QDate, QEvent, QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QDateEdit, QDialog, QFormLayout, QFrame, QGridLayout,
@@ -70,6 +70,115 @@ class _CuidarCampos(QObject):
         return False
 
 
+class CajaError(QFrame):
+    """Mensaje de error bien visible (rojo), oculto cuando no hay error."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("error")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 9, 12, 9)
+        self.txt = QLabel("")
+        self.txt.setWordWrap(True)
+        lay.addWidget(self.txt)
+        self.hide()
+
+    def mostrar(self, texto: str):
+        self.txt.setText(texto)
+        self.setVisible(bool(texto))
+
+
+class Selector(QFrame):
+    """Fila de botones para elegir una opción con un solo clic (línea, turno).
+
+    Se comporta como un QComboBox de solo lectura (currentText, setCurrentText, count, itemText)
+    para que el resto del código no cambie. Con el teclado: flechas o el número de la opción,
+    y Enter pasa al siguiente campo."""
+
+    cambio = Signal(str)
+    enter = Signal()
+
+    def __init__(self, opciones: list[str], etiquetas: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("selector")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._lay = QHBoxLayout(self)
+        self._lay.setContentsMargins(4, 4, 4, 4)
+        self._lay.setSpacing(4)
+        self._etiquetas = etiquetas or {}
+        self._valores: list[str] = []
+        self._botones: list[QPushButton] = []
+        self._actual = ""
+        for o in opciones:
+            self.addItem(o)
+
+    # --- API tipo QComboBox ---
+    def addItem(self, valor: str):
+        b = QPushButton(self._etiquetas.get(valor, valor))
+        b.setObjectName("opcion")
+        b.setCheckable(True)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.clicked.connect(lambda _=False, v=valor: (self.setCurrentText(v), self.setFocus()))
+        self._valores.append(valor)
+        self._botones.append(b)
+        self._lay.addWidget(b, 1)
+
+    def count(self) -> int:
+        return len(self._valores)
+
+    def itemText(self, i: int) -> str:
+        return self._valores[i]
+
+    def findText(self, t: str) -> int:
+        return self._valores.index(t) if t in self._valores else -1
+
+    def isEditable(self) -> bool:
+        return False
+
+    def currentText(self) -> str:
+        return self._actual
+
+    def currentIndex(self) -> int:
+        return self.findText(self._actual)
+
+    def setCurrentIndex(self, i: int):
+        self.setCurrentText(self._valores[i] if 0 <= i < len(self._valores) else "")
+
+    def setCurrentText(self, t: str):
+        t = (t or "").strip().upper()
+        if t and t not in self._valores:
+            return
+        cambio = t != self._actual
+        self._actual = t
+        for v, b in zip(self._valores, self._botones):
+            b.setChecked(v == t)
+        if cambio:
+            self.cambio.emit(t)
+
+    def showPopup(self):  # compatibilidad: solo marca el campo
+        self.setFocus()
+
+    def keyPressEvent(self, ev):
+        k = ev.key()
+        i = self.currentIndex()
+        if k in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+            self.setCurrentIndex(min(i + 1, self.count() - 1) if i >= 0 else 0)
+        elif k in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+            self.setCurrentIndex(max(i - 1, 0) if i >= 0 else 0)
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.enter.emit()
+        else:
+            # Teclear la opción: "7" -> T07, "c" -> C01, "2" -> TURNO 2
+            t = ev.text().upper()
+            if t.isalnum():
+                for v in self._valores:
+                    if v.endswith("0" + t) or v.endswith(" " + t) or (t.isalpha() and v.startswith(t)):
+                        self.setCurrentText(v)
+                        return
+            super().keyPressEvent(ev)
+
+
 def fecha_futura(f: dt.date) -> bool:
     return f > dt.date.today()
 
@@ -105,17 +214,24 @@ class RegistroDialog(QDialog):
         self.serie.setObjectName("serie")
         self.serie.setPlaceholderText("Escanea o escribe el número de serie")
         self.serie.textEdited.connect(lambda t: _a_mayusculas(self.serie, t))
-        self.serie.textEdited.connect(lambda _: self.aviso_serie.setText(""))
+        self.serie.textEdited.connect(lambda _: self._poner_aviso(""))
         self.serie.editingFinished.connect(self._revisar_serie)
         self.aviso_serie = QLabel("")
         self.aviso_serie.setObjectName("aviso")
         self.aviso_serie.setWordWrap(True)
+        self.aviso_serie.hide()
 
         self.extra = QLineEdit(r.get("dato_extra", ""))
         self.extra.setPlaceholderText("Llave HDCP, MAC u otro dato (opcional)")
-        # Línea: lista fija. Si un registro viejo trae otra línea, se agrega para no perderla.
-        self.linea = QComboBox()
-        self.linea.addItems(LINEAS)
+        self.extra.textEdited.connect(lambda t: _a_mayusculas(self.extra, t))
+        # El técnico casi nunca la usa: queda escondida tras un enlace
+        self.btn_extra = QPushButton("＋  Agregar llave HDCP / MAC (opcional)")
+        self.btn_extra.setObjectName("enlace")
+        self.btn_extra.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_extra.setAutoDefault(False)
+        self.btn_extra.clicked.connect(self._mostrar_extra)
+        # Línea: un clic. Si un registro viejo trae otra línea, se agrega para no perderla.
+        self.linea = Selector(LINEAS)
         actual = (r.get("linea") if registro else self.ajustes.value("ultimo/linea", "")) or ""
         actual = actual.strip().upper()
         if actual and actual not in LINEAS:
@@ -123,10 +239,7 @@ class RegistroDialog(QDialog):
                 self.linea.addItem(actual)
             else:
                 actual = ""
-        self.linea.setPlaceholderText("Elige la línea")
-        self.linea.setCurrentIndex(self.linea.findText(actual) if actual else -1)
-        from PySide6.QtWidgets import QStyledItemDelegate
-        self.linea.setItemDelegate(QStyledItemDelegate(self.linea))
+        self.linea.setCurrentText(actual)
         self.tarea = combo_editable(vals("tarea", TAREAS_BASE), ult("tarea", "BORRAR MAC"), mayusculas=True)
         self.fecha = QDateEdit()
         self.fecha.setCalendarPopup(True)
@@ -134,7 +247,12 @@ class RegistroDialog(QDialog):
         preparar_calendario(self.fecha)
         f = r.get("fecha") or dt.date.today()
         self.fecha.setDate(QDate(f.year, f.month, f.day))
-        self.turno = combo_editable(TURNOS + vals("turno"), ult("turno"), mayusculas=True)
+        # Turno: solo hay 3, un clic. Se recuerda el último de esta PC.
+        self.turno = Selector(TURNOS, {t: t.capitalize() for t in TURNOS})
+        turno = (ult("turno") or "").strip().upper()
+        if turno and turno not in TURNOS and registro:
+            self.turno.addItem(turno)
+        self.turno.setCurrentText(turno)
         if self.admin:
             self.operador = combo_editable(vals("operador"), ult("operador"))
         else:
@@ -182,25 +300,35 @@ class RegistroDialog(QDialog):
         self.lbl_atendio = etiqueta("Atendió")
         self.lbl_resultado = etiqueta("Resultado")
 
+        self.lbl_extra = etiqueta("Llave HDCP / MAC / dato extra")
         form.addWidget(etiqueta("Número de serie *"), 0, 0, 1, 2)
         form.addWidget(self.serie, 1, 0, 1, 2)
         form.addWidget(self.aviso_serie, 2, 0, 1, 2)
-        form.addWidget(etiqueta("Dato extra / llave"), 3, 0, 1, 2)
+        form.addWidget(self.btn_extra, 3, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
+        form.addWidget(self.lbl_extra, 3, 0, 1, 2)
         form.addWidget(self.extra, 4, 0, 1, 2)
-        pares = [(etiqueta("Línea / estación"), self.linea), (etiqueta("Tarea"), self.tarea),
-                 (etiqueta("Fecha"), self.fecha), (etiqueta("Turno"), self.turno),
-                 (self.lbl_operador, self.operador), (self.lbl_atendio, self.atendio)]
+        form.addWidget(etiqueta("Línea *"), 5, 0, 1, 2)
+        form.addWidget(self.linea, 6, 0, 1, 2)
+        pares = [(etiqueta("Fecha"), self.fecha), (etiqueta("Turno *" if not self.admin else "Turno"), self.turno),
+                 (etiqueta("Tarea"), self.tarea), (self.lbl_operador, self.operador),
+                 (self.lbl_atendio, self.atendio), (None, None)]
         for i, (l, w) in enumerate(pares):
-            fila, col = 5 + (i // 2) * 2, i % 2
+            if w is None:
+                continue
+            fila, col = 7 + (i // 2) * 2, i % 2
             form.addWidget(l, fila, col)
             form.addWidget(w, fila + 1, col)
-        form.addWidget(self.lbl_resultado, 11, 0, 1, 2)
+        extra_visible = self.admin or bool(r.get("dato_extra"))
+        self.btn_extra.setVisible(not extra_visible)
+        self.lbl_extra.setVisible(extra_visible)
+        self.extra.setVisible(extra_visible)
+        form.addWidget(self.lbl_resultado, 13, 0, 1, 2)
         caja_res = QWidget()
         caja_res.setLayout(fila_res)
         fila_res.setContentsMargins(0, 0, 0, 0)
-        form.addWidget(caja_res, 12, 0, 1, 2)
-        form.addWidget(etiqueta("Comentario" if self.admin else "¿Qué necesitas? / detalles"), 13, 0, 1, 2)
-        form.addWidget(self.comentario, 14, 0, 1, 2)
+        form.addWidget(caja_res, 14, 0, 1, 2)
+        form.addWidget(etiqueta("Comentario" if self.admin else "¿Qué necesitas? / detalles"), 15, 0, 1, 2)
+        form.addWidget(self.comentario, 16, 0, 1, 2)
         if not self.admin:
             # El técnico solo reporta; el resultado y quién atendió los pone un admin
             for w in (self.lbl_atendio, self.atendio, self.lbl_resultado, caja_res):
@@ -220,6 +348,7 @@ class RegistroDialog(QDialog):
         cancelar.setAutoDefault(False)
         cancelar.clicked.connect(self.reject)
 
+        self.error = CajaError()
         pie = QHBoxLayout()
         info = QLabel("Ctrl+Enter guarda")
         info.setObjectName("tenue")
@@ -252,12 +381,20 @@ class RegistroDialog(QDialog):
         lay.setSpacing(12)
         lay.addLayout(cab)
         lay.addWidget(tarjeta)
+        lay.addWidget(self.error)
         lay.addLayout(pie)
 
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=lambda: self._guardar(otro=False))
         QShortcut(QKeySequence("Ctrl+Enter"), self, activated=lambda: self._guardar(otro=False))
-        self._orden = [self.serie, self.extra, self.linea, self.tarea, self.fecha, self.turno,
+        self._orden = [self.serie, self.extra, self.linea, self.fecha, self.turno, self.tarea,
                        self.operador, self.atendio, self.comentario]
+        for a, b in zip(self._orden, self._orden[1:]):
+            QWidget.setTabOrder(a, b)
+        for sel in (self.linea, self.turno):
+            sel.enter.connect(lambda sel=sel: self._siguiente(sel))
+            sel.cambio.connect(lambda _=None, sel=sel: self._quitar_error(sel))
+        self.serie.textEdited.connect(lambda _: self._quitar_error(self.serie))
+        self.operador.lineEdit().textEdited.connect(lambda _: self._quitar_error(self.operador))
         for w in self._orden:
             le = w.lineEdit() if isinstance(w, QComboBox) else w
             if isinstance(le, QLineEdit):
@@ -268,6 +405,30 @@ class RegistroDialog(QDialog):
         QTimer.singleShot(0, self.serie.setFocus)
         if registro:
             QTimer.singleShot(0, self._revisar_serie)
+
+    def _mostrar_extra(self):
+        self.btn_extra.hide()
+        self.lbl_extra.show()
+        self.extra.show()
+        self.extra.setFocus()
+
+    def _poner_aviso(self, texto: str):
+        self.aviso_serie.setText(texto)
+        self.aviso_serie.setVisible(bool(texto))
+
+    def _marcar(self, w, mensaje: str):
+        w.setProperty("invalido", True)
+        w.style().unpolish(w)
+        w.style().polish(w)
+        w.setFocus()
+        self.error.mostrar(mensaje)
+
+    def _quitar_error(self, w):
+        if w.property("invalido"):
+            w.setProperty("invalido", False)
+            w.style().unpolish(w)
+            w.style().polish(w)
+            self.error.mostrar("")
 
     def _siguiente(self, w):
         i = self._orden.index(w)
@@ -290,7 +451,7 @@ class RegistroDialog(QDialog):
     def _revisar_serie(self):
         s = self.serie.text().strip()
         if not s:
-            self.aviso_serie.setText("")
+            self._poner_aviso("")
             return
         try:
             hist = [h for h in self.db.historial_serie(s) if not self.registro or h["id"] != self.registro["id"]]
@@ -298,13 +459,13 @@ class RegistroDialog(QDialog):
             return
         if hist:
             u = hist[0]
-            self.aviso_serie.setText(
+            self._poner_aviso(
                 f"Esta serie ya tiene {len(hist)} registro(s). Último: {fecha_txt(u['fecha'])}, "
                 f"{u['tarea'] or 'sin tarea'}, {u['resultado'] or 'pendiente'}"
                 + (f" ({u['comentario']})" if u["comentario"] else "")
             )
         else:
-            self.aviso_serie.setText("")
+            self._poner_aviso("")
 
     def datos(self) -> dict:
         q = self.fecha.date()
@@ -320,17 +481,16 @@ class RegistroDialog(QDialog):
     def _guardar(self, otro: bool):
         d = self.datos()
         if not d["serie"].strip():
-            self.serie.setFocus()
-            QMessageBox.warning(self, "Falta la serie", "Escribe o escanea el número de serie.")
+            self._marcar(self.serie, "Falta el número de serie: escanéalo o escríbelo.")
             return
         if not d["linea"].strip():
-            self.linea.setFocus()
-            self.linea.showPopup()
-            QMessageBox.warning(self, "Falta la línea", "Elige la línea en la lista.")
+            self._marcar(self.linea, "Falta la línea: toca una de las opciones.")
+            return
+        if not self.admin and not d["turno"].strip():
+            self._marcar(self.turno, "Falta el turno: toca Turno 1, 2 o 3.")
             return
         if not self.admin and not d["operador"].strip():
-            self.operador.setFocus()
-            QMessageBox.warning(self, "Falta tu nombre", "Escribe tu nombre para saber quién reportó.")
+            self._marcar(self.operador, "Falta tu nombre, para saber quién reportó.")
             return
         if fecha_futura(d["fecha"]):
             hoy = dt.date.today()
@@ -351,7 +511,7 @@ class RegistroDialog(QDialog):
             else:
                 self.guardado_id = self.db.insertar(d)
         except Exception as e:
-            QMessageBox.critical(self, "No se pudo guardar", f"Revisa la conexión con el servidor.\n\n{e}")
+            self.error.mostrar(f"No se pudo guardar. Revisa la conexión con el servidor.\n{e}")
             return
         if not self.registro:
             for k in ("linea", "tarea", "turno", "operador", "atendio"):
@@ -397,6 +557,7 @@ class ConexionDialog(QDialog):
         guardar.clicked.connect(self._guardar)
         salir = QPushButton("Salir")
         salir.clicked.connect(self.reject)
+        self.error = CajaError()
         pie = QHBoxLayout()
         pie.addWidget(probar)
         pie.addStretch()

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NOMBRE, __version__, config
 from .db import COLUMNAS, HOST, LINEAS, PENDIENTE, RESULTADOS, Database, Filtros
+from . import actualizar
 from .alertas import Alertas, icono_app
 from .detalles import DetallesDialog
 from .dialogs import ConexionDialog, RegistroDialog
@@ -181,6 +182,15 @@ class VentanaPrincipal(QMainWindow):
         enc.addWidget(self.lbl_estado, 0, Qt.AlignmentFlag.AlignVCenter)
         enc.addStretch()
 
+        # Aparece solo cuando hay una versión nueva publicada
+        self.btn_actualizar = QPushButton("")
+        self.btn_actualizar.setObjectName("actualizar")
+        self.btn_actualizar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_actualizar.clicked.connect(self.instalar_actualizacion)
+        self.btn_actualizar.hide()
+        self._version_nueva: dict | None = None
+        enc.addWidget(self.btn_actualizar)
+
         self.btn_exportar = QPushButton("Exportar a Excel")
         self.btn_exportar.setToolTip("Ctrl+E")
         self.btn_exportar.clicked.connect(self.exportar_excel)
@@ -318,6 +328,11 @@ class VentanaPrincipal(QMainWindow):
         # Respaldo: revisa cada 15 s por si se perdió algún aviso
         self._respaldo = QTimer(self, interval=15000, timeout=self._revisar_firma)
         self._respaldo.start()
+        # Revisa cada 15 minutos si hay una versión nueva (solo el .exe)
+        self._buscar_version = QTimer(self, interval=15 * 60 * 1000, timeout=self.revisar_actualizacion)
+        if actualizar.es_exe():
+            self._buscar_version.start()
+            QTimer.singleShot(4000, self.revisar_actualizacion)
 
         self.aplicar_tema()
         self._aplicar_modo()
@@ -361,6 +376,8 @@ class VentanaPrincipal(QMainWindow):
         menu.addAction("Recargar  (F5)", self.recargar)
         menu.addAction("Cambiar tema claro / oscuro", self.cambiar_tema)
         menu.addSeparator()
+        if actualizar.es_exe():
+            menu.addAction("Buscar actualización", lambda: self.revisar_actualizacion(avisar=True))
         menu.addAction(f"Acerca de (versión {__version__})", self.acerca_de)
         if admin and self.alertas.disponible:
             menu.addSeparator()
@@ -578,6 +595,35 @@ class VentanaPrincipal(QMainWindow):
             if not any(r["id"] == rid for r in self.modelo.filas):
                 self.rango.setCurrentText("Todo")
         self._seleccionar(rid)
+
+    # ================================================================ actualizaciones
+    def revisar_actualizacion(self, avisar: bool = False):
+        info = actualizar.hay_nueva(self.db)
+        self._version_nueva = info
+        if info:
+            self.btn_actualizar.setText(f"⬆  Actualizar a {info['version']}")
+            self.btn_actualizar.setToolTip(info.get("notas") or "Hay una versión nueva de la app")
+            self.btn_actualizar.show()
+            self.statusBar().showMessage(f"Hay una versión nueva ({info['version']}). Toca Actualizar.", 10000)
+            if avisar:
+                self.instalar_actualizacion()
+        else:
+            self.btn_actualizar.hide()
+            if avisar:
+                QMessageBox.information(self, "Actualización", f"Ya tienes la versión más nueva ({__version__}).")
+
+    def instalar_actualizacion(self):
+        if not self._version_nueva:
+            return
+        if actualizar.ofrecer(self.db, self._version_nueva, parent=self):
+            self.salir_del_todo()
+
+    def salir_del_todo(self):
+        """Cierra la app aunque sea admin con ícono junto al reloj."""
+        self._saliendo = True
+        self.alertas.mostrar(False)
+        self.close()
+        QApplication.quit()
 
     def salir(self):
         self._saliendo = True
